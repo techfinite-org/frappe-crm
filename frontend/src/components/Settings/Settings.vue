@@ -89,7 +89,13 @@ const { isManager, getUser } = usersStore()
 
 const user = computed(() => getUser() || {})
 
+
+
 const tabs = computed(() => {
+  // Access user.value.role here so Vue tracks it as a reactive dependency.
+  // isManager() alone does not trigger re-evaluation when users load async.
+  const _isAdmin = user.value.role === "System Manager"
+  const _isManager = user.value.role === "Sales Manager" || user.value.role === "System Manager"
   let _tabs = [
     {
       label: __('User Configuration'),
@@ -140,7 +146,7 @@ const tabs = computed(() => {
           component: markRaw(CalendarSettings),
         },
       ],
-      condition: () => isManager(),
+      condition: () => _isAdmin,
     },
     {
       label: __('User Management'),
@@ -149,16 +155,16 @@ const tabs = computed(() => {
           label: __('Users'),
           icon: 'user',
           component: markRaw(Users),
-          condition: () => isManager(),
+          condition: () => _isAdmin,
         },
         {
           label: __('Invite User'),
           icon: 'user-plus',
           component: markRaw(InviteUserPage),
-          condition: () => isManager(),
+          condition: () => _isAdmin,
         },
       ],
-      condition: () => isManager(),
+      condition: () => _isAdmin,
     },
     {
       label: __('Email'),
@@ -167,7 +173,7 @@ const tabs = computed(() => {
           label: __('Accounts'),
           icon: Email2Icon,
           component: markRaw(EmailConfig),
-          condition: () => isManager(),
+          condition: () => _isAdmin,
         },
         {
           label: __('Templates'),
@@ -183,14 +189,15 @@ const tabs = computed(() => {
           label: __('Assignment Rules'),
           icon: markRaw(h(SettingsIcon2, { class: 'rotate-90' })),
           component: markRaw(AssignmentRulePage),
+          condition: () => _isManager,
         },
         {
           label: __('SLA Policies'),
           icon: markRaw(h(ShieldCheck)),
           component: markRaw(SlaConfig),
+          condition: () => _isManager,
         },
       ],
-      condition: () => isManager(),
     },
     {
       label: __('Customization'),
@@ -201,7 +208,7 @@ const tabs = computed(() => {
           icon: 'home',
         },
       ],
-      condition: () => isManager(),
+      condition: () => _isAdmin,
     },
     {
       label: __('Integrations', null, 'FCRM'),
@@ -215,19 +222,19 @@ const tabs = computed(() => {
           label: __('WhatsApp'),
           icon: WhatsAppIcon,
           component: markRaw(WhatsAppSettings),
-          condition: () => isWhatsappInstalled.value && isManager(),
+          condition: () => isWhatsappInstalled.value && _isAdmin,
         },
         {
           label: __('ERPNext'),
           icon: ERPNextIcon,
           component: markRaw(ERPNextSettings),
-          condition: () => isManager(),
+          condition: () => _isAdmin,
         },
         {
           label: __('Lead Syncing'),
           icon: 'refresh-cw',
           component: markRaw(LeadSyncSourcePage),
-          condition: () => isManager(),
+          condition: () => _isManager,
         },
       ],
     },
@@ -240,6 +247,8 @@ const tabs = computed(() => {
         if (item.condition && !item.condition()) return false
         return true
       })
+      // hide group if all items were filtered out
+      if (tab.items.length === 0) return false
     }
     return true
   })
