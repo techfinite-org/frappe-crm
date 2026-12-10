@@ -1,4 +1,5 @@
 import frappe
+from frappe.utils import cint
 import requests
 from frappe import _
 from frappe.integrations.utils import create_request_log
@@ -108,6 +109,8 @@ def make_a_call(to_number: str, from_number: str | None = None, caller_id: str |
 			},
 		)
 		response.raise_for_status()
+	except requests.exceptions.ConnectionError as e:
+		frappe.throw(_("Could not reach Exotel API. Check your server\'s internet connection."), title=_("Network Error"))
 	except requests.exceptions.HTTPError:
 		if exc := response.json().get("RestException"):
 			frappe.throw(exc.get("Message"), title=_("Exotel Exception"))
@@ -142,9 +145,12 @@ def get_exotel_endpoint(action=None, version="v1"):
 
 
 def get_all_exophones():
-	endpoint = get_exotel_endpoint("IncomingPhoneNumbers", "v2_beta")
-	response = requests.get(endpoint)
-	return [phone.get("friendly_name") for phone in response.json().get("incoming_phone_numbers", [])]
+	try:
+		endpoint = get_exotel_endpoint("IncomingPhoneNumbers", "v2_beta")
+		response = requests.get(endpoint, timeout=5)
+		return [phone.get("friendly_name") for phone in response.json().get("incoming_phone_numbers", [])]
+	except Exception:
+		return []
 
 
 def get_status_updater_url():
@@ -287,3 +293,83 @@ def update_call_log(call_payload, status="Ringing", call_log=None):
 	except Exception:
 		frappe.log_error(title="Error while updating call record")
 		frappe.db.commit()
+
+@frappe.whitelist(allow_guest=True)
+def inbound_routing(**kwargs):
+	"""
+	Called by Exotel Connect applet (dynamic Primary URL) when a customer calls
+	the Exotel virtual number. Returns JSON telling Exotel which agent(s) to dial.
+
+	Exotel sends: CallSid, From (customer), To (virtual number), Direction, etc.
+	"""
+	import json
+	from frappe.utils import now_datetime, add_days
+
+	caller = kwargs.get("From") or kwargs.get("from") or ""
+	# Strip country code prefix if present (Exotel sends 0XXXXXXXXXX or +91XXXXXXXXXX)
+	if caller.startswith("+91"):
+		caller = caller[3:]
+	elif caller.startswith("0") and len(caller) == 11:
+		caller = caller[1:]
+
+	settings = get_exotel_settings()
+	# Read optional fields with safe fallbacks (fields may not exist in older schema)
+	def _safe_get(field, default=None):
+		try:
+			return frappe.db.get_single_value("CRM Exotel Settings", field)
+		except Exception:
+			return default
+
+	sticky_days = cint(_safe_get("sticky_agent_duration") or 30)
+	enable_sticky = _safe_get("enable_sticky_agent", default=1)
+	record_call = _safe_get("record_call", default=0)
+	ringing_duration = cint(_safe_get("ringing_duration") or 20)
+
+	agent_numbers = []
+
+	# 1. Sticky agent: find the agent who last spoke to this caller within sticky_days
+	if enable_sticky and caller:
+		cutoff = add_days(now_datetime(), -sticky_days)
+		last_log = frappe.db.get_all(
+			"CRM Call Log",
+			filters={
+				"from": ["like", f"%{caller}%"],
+				"creation": [">", cutoff],
+			},
+			fields=["receiver"],
+			order_by="creation desc",
+			limit=1,
+		)
+		if last_log and last_log[0].get("receiver"):
+			agent_email = last_log[0]["receiver"]
+			mobile = frappe.db.get_value("CRM Telephony Agent", {"user": agent_email}, "mobile_no")
+			if mobile:
+				agent_numbers.append(mobile)
+
+	# 2. Fall back to all active telephony agents (round-robin: order by last call asc)
+	all_agents = frappe.db.get_all(
+		"CRM Telephony Agent",
+		filters={"default_medium": "Exotel"},
+		fields=["mobile_no", "user"],
+		order_by="creation asc",
+	)
+	for agent in all_agents:
+		if agent.get("mobile_no") and agent["mobile_no"] not in agent_numbers:
+			agent_numbers.append(agent["mobile_no"])
+
+	import json as _json
+	payload = {
+		"fetch_after_attempt": False,
+		"destination": {"numbers": agent_numbers},
+		"record": bool(record_call),
+		"max_ringing_duration": ringing_duration,
+		"max_conversation_duration": 3600,
+	}
+
+	# Exotel expects raw JSON — bypass Frappe's message wrapper
+	frappe.local.response["type"] = "json"
+	frappe.local.response["http_status_code"] = 200
+	frappe.local.response.update(payload)
+	# Remove Frappe's default 'message' key so Exotel gets clean JSON
+	frappe.local.response.pop("message", None)
+	return payload
