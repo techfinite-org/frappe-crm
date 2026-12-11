@@ -358,6 +358,13 @@ def inbound_routing(**kwargs):
 			agent_numbers.append(agent["mobile_no"])
 
 	import json as _json
+
+	# 3. FCM push so Flutter shows incoming call banner
+	_notify_agents_of_inbound_call(
+		caller, kwargs.get("To", ""),
+		frappe.db.get_all("CRM Telephony Agent", filters={"default_medium": "Exotel"}, fields=["user"]),
+	)
+
 	payload = {
 		"fetch_after_attempt": False,
 		"destination": {"numbers": agent_numbers},
@@ -373,3 +380,28 @@ def inbound_routing(**kwargs):
 	# Remove Frappe's default 'message' key so Exotel gets clean JSON
 	frappe.local.response.pop("message", None)
 	return payload
+
+
+def _notify_agents_of_inbound_call(caller, virtual_number, agents):
+	"""Send FCM push to all Exotel agents for incoming call banner in Flutter. Best-effort."""
+	try:
+		from frappe.push_notification import PushNotification
+		pn = PushNotification("Default")
+		if not pn.is_enabled():
+			return
+		display = caller if caller else "Unknown"
+		for agent in agents:
+			user_id = agent.get("user")
+			if not user_id:
+				continue
+			try:
+				pn.send_notification_to_user(
+					user_id=user_id,
+					title="Incoming Call",
+					body="Call from " + display,
+					data={"type": "incoming_call", "from": caller, "caller_id": virtual_number},
+				)
+			except Exception:
+				pass
+	except Exception:
+		pass
