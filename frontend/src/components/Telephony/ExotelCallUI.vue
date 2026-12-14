@@ -433,6 +433,7 @@ function startIncomingCallPoller() {
           limit: 1,
         },
       )
+
       if (result && result.length > 0) {
         lastNotifTime = result[0].creation
         // Extract caller number from subject "Incoming Call from XXXXXXXXXX"
