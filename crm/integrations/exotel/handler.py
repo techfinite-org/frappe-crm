@@ -359,7 +359,26 @@ def inbound_routing(**kwargs):
 
 	import json as _json
 
-	# 3. FCM push so Flutter shows incoming call banner
+	# 3. Create / update CRM Call Log for the inbound call
+	call_sid = kwargs.get("CallSid") or kwargs.get("callsid") or ""
+	call_status = kwargs.get("CallStatus") or kwargs.get("callstatus") or "in-progress"
+	dial_whom = kwargs.get("DialWhomNumber") or ""
+	terminal_statuses = {"completed", "busy", "no-answer", "failed", "canceled"}
+	try:
+		_handle_inbound_call_log(
+			call_sid=call_sid,
+			caller=caller,
+			virtual_number=kwargs.get("To", ""),
+			agent_numbers=agent_numbers,
+			all_agents=all_agents,
+			dial_whom=dial_whom,
+			call_status=call_status,
+			kwargs=kwargs,
+		)
+	except Exception:
+		pass
+
+	# 4. FCM push so Flutter shows incoming call banner
 	_notify_agents_of_inbound_call(
 		caller, kwargs.get("To", ""),
 		frappe.db.get_all("CRM Telephony Agent", filters={"default_medium": "Exotel"}, fields=["user"]),
@@ -394,6 +413,64 @@ def inbound_routing(**kwargs):
 	_f.logger(__name__).info(
 		"inbound_routing response: caller=%s numbers=%s", caller, agent_numbers
 	)
+
+
+def _handle_inbound_call_log(call_sid, caller, virtual_number, agent_numbers, all_agents, dial_whom, call_status, kwargs):
+	"""Create or update a CRM Call Log for inbound Exotel calls."""
+	if not call_sid:
+		return
+
+	# Map Exotel status to CRM status
+	status_map = {
+		"completed": "Completed",
+		"in-progress": "In Progress",
+		"busy": "Ringing",
+		"no-answer": "No Answer",
+		"failed": "Failed",
+		"canceled": "Canceled",
+	}
+	crm_status = status_map.get(call_status, "In Progress")
+
+	# Find agent whose number was dialed (if known)
+	agent_user = None
+	if dial_whom:
+		# Strip country code
+		dn = dial_whom.lstrip("0+")
+		if dn.startswith("91") and len(dn) > 10:
+			dn = dn[2:]
+		for ag in all_agents:
+			mob = (ag.get("mobile_no") or "").lstrip("0+")
+			if mob.startswith("91") and len(mob) > 10:
+				mob = mob[2:]
+			if mob and mob == dn:
+				agent_user = ag.get("user")
+				break
+
+	if frappe.db.exists("CRM Call Log", call_sid):
+		call_log = frappe.get_doc("CRM Call Log", call_sid)
+		call_log.status = crm_status
+		if agent_user:
+			call_log.receiver = agent_user
+		duration = kwargs.get("DialCallDuration") or kwargs.get("ConversationDuration") or ""
+		if duration:
+			try:
+				call_log.duration = int(duration)
+			except Exception:
+				pass
+		call_log.save(ignore_permissions=True)
+		frappe.db.commit()
+	else:
+		# Initial creation
+		call_log = create_call_log(
+			call_id=call_sid,
+			from_number=caller,
+			to_number=virtual_number,
+			medium=virtual_number,
+			call_type="Incoming",
+			agent=agent_user,
+			status=crm_status,
+		)
+		frappe.db.commit()
 
 
 def _notify_agents_of_inbound_call(caller, virtual_number, agents):
