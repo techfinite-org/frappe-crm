@@ -1,6 +1,12 @@
 /**
- * Frappe Desk – incoming call toast for Exotel (v3-debug).
+ * Frappe Desk – incoming call toast for Exotel (v4).
  * Polls Notification Log every 4 s. Works in /desk without SocketIO.
+ *
+ * FIX (v4): initialize lastSeen to (now - 120s) instead of now.
+ * RCA: If a call arrives in the ~19 s window between the notification being
+ * created and the page finishing its first poll, lastSeen = now means
+ * creation < lastSeen and the popup is missed forever.
+ * Solution: look back 2 min on startup so near-miss calls still trigger the toast.
  */
 (function deskCallPopup() {
   if (window.__exotelPopupRunning) return;
@@ -32,27 +38,50 @@
           '</svg>' +
         '</div>' +
         '<div style="flex:1;">' +
-          '<div style="font-weight:600;font-size:14px;color:#111;">Incoming Call</div>' +
+          '<div style="font-weight:600;font-size:14px;color:#111;">📞 Incoming Call</div>' +
           '<div style="font-size:13px;color:#555;margin-top:3px;">' + caller + '</div>' +
         '</div>' +
         '<button onclick="document.getElementById(\'exotel-call-toast\').remove()"' +
           ' style="background:none;border:none;cursor:pointer;color:#aaa;font-size:20px;line-height:1;">' +
-          'x' +
+          '✕' +
         '</button>' +
       '</div>' +
       '<style>@keyframes slideIn{from{transform:translateX(120%);opacity:0}to{transform:none;opacity:1}}</style>';
     document.body.appendChild(toast);
-    setTimeout(function () { var el = document.getElementById('exotel-call-toast'); if (el) el.remove(); }, 30000);
+    setTimeout(function () {
+      var el = document.getElementById('exotel-call-toast');
+      if (el) el.remove();
+    }, 30000);
+  }
+
+  /* Return server datetime string shifted by `seconds` (negative = past).
+   * frappe.datetime.now_datetime() returns "YYYY-MM-DD HH:MM:SS" in server TZ.
+   * We subtract 120 s so the first poll catches calls that arrived just before
+   * the page loaded (the gap that caused v2/v3 to miss the popup). */
+  function serverNowMinus(seconds) {
+    var base = frappe.datetime.now_datetime(); // "YYYY-MM-DD HH:MM:SS"
+    // Parse as a local Date then subtract
+    var parts = base.split(/[\s:-]/);
+    var d = new Date(
+      parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]),
+      parseInt(parts[3]), parseInt(parts[4]), parseInt(parts[5])
+    );
+    d.setSeconds(d.getSeconds() - seconds);
+    var pad = function(n){ return n < 10 ? '0' + n : '' + n; };
+    return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()) +
+           ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
 
   function poll() {
     if (!frappe || !frappe.session || !frappe.session.user) return;
     if (frappe.session.user === 'Guest') return;
+
+    // On first run: look back 2 minutes so near-miss calls are caught
     if (!lastSeen) {
-      lastSeen = frappe.datetime.now_datetime();
-      console.log(LOG, 'ready. user=' + frappe.session.user + ' lastSeen=' + lastSeen);
-      return;
+      lastSeen = serverNowMinus(120);
+      console.log(LOG, 'ready. user=' + frappe.session.user + ' lastSeen=' + lastSeen + ' (2 min lookback)');
     }
+
     var since = lastSeen;
     frappe.call({
       method: 'frappe.client.get_list',
@@ -69,12 +98,23 @@
       },
       callback: function (r) {
         var count = r && r.message ? r.message.length : 0;
-        console.log(LOG, 'poll since=' + since + ' found=' + count);
         if (count > 0) {
           var notif = r.message[0];
-          lastSeen = (notif.creation || '').toString().substring(0, 19);
+          // Advance lastSeen so we don't re-show the same notification
+          var raw = (notif.creation || '').toString().substring(0, 19);
+          // Add 1 second to avoid re-showing if same second
+          var parts = raw.split(/[\s:-]/);
+          var d = new Date(
+            parseInt(parts[0]), parseInt(parts[1])-1, parseInt(parts[2]),
+            parseInt(parts[3]), parseInt(parts[4]), parseInt(parts[5])
+          );
+          d.setSeconds(d.getSeconds() + 1);
+          var pad = function(n){ return n<10?'0'+n:''+n; };
+          lastSeen = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+
+                     ' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+
           var caller = (notif.subject || '').replace('Incoming Call from', '').trim();
-          console.log(LOG, 'TOAST for', caller);
+          console.log(LOG, 'TOAST for', caller, '| new lastSeen =', lastSeen);
           showCallToast(caller);
         }
       },
@@ -82,8 +122,11 @@
   }
 
   setTimeout(function startPolling() {
-    if (typeof frappe === 'undefined' || !frappe.session) { setTimeout(startPolling, 500); return; }
+    if (typeof frappe === 'undefined' || !frappe.session) {
+      setTimeout(startPolling, 500); return;
+    }
     console.log(LOG, 'starting');
+    poll(); // immediate first poll
     setInterval(poll, 4000);
   }, 1500);
 })();
