@@ -413,7 +413,7 @@ function setup() {
     const { user } = sessionStore()
 
     if (!showCallPopup.value && !showSmallCallPopup.value) {
-      if (data.AgentEmail && data.AgentEmail == (user || user.value)) {
+      if (data.AgentEmail && data.AgentEmail == user.value) {
         // Incoming call
         phoneNumber.value = data.CallFrom || data.From
         showCallPopup.value = true
