@@ -405,7 +405,13 @@ function makeOutgoingCall(number) {
 }
 
 // Track last seen notification to avoid re-showing
-let lastNotifTime = new Date().toISOString()
+// Frappe datetime format is "YYYY-MM-DD HH:MM:SS" (UTC); ISO format sorts
+// after MySQL datetime strings due to the "T" separator, so the filter
+// creation > lastNotifTime would never match. Use space separator instead.
+function frappeNow() {
+  return new Date().toISOString().replace("T", " ").substring(0, 19)
+}
+let lastNotifTime = frappeNow()
 let pollInterval = null
 
 function showIncomingCallPopup(callerNumber) {
@@ -435,7 +441,7 @@ function startIncomingCallPoller() {
       )
 
       if (result && result.length > 0) {
-        lastNotifTime = result[0].creation
+        lastNotifTime = (result[0].creation || "").substring(0, 19)
         // Extract caller number from subject "Incoming Call from XXXXXXXXXX"
         const match = result[0].subject.match(/Incoming Call from (.+)/)
         const caller = match ? match[1].trim() : ''

@@ -6,7 +6,13 @@
 (function () {
   if (typeof frappe === 'undefined') return;
 
-  var lastSeen = new Date().toISOString();
+  // Frappe stores datetimes as "YYYY-MM-DD HH:MM:SS" in UTC.
+  // new Date().toISOString() produces "YYYY-MM-DDTHH:MM:SS.mmmZ" which
+  // sorts AFTER any same-day MySQL datetime due to the "T" character.
+  function frappeNow() {
+    return new Date().toISOString().replace('T', ' ').substring(0, 19);
+  }
+  var lastSeen = frappeNow();
   var POLL_MS = 4000;
 
   function showCallToast(subject) {
