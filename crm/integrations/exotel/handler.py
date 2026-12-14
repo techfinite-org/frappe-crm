@@ -388,25 +388,38 @@ def inbound_routing(**kwargs):
 
 
 def _notify_agents_of_inbound_call(caller, virtual_number, agents):
-	"""Send FCM push to all Exotel agents for incoming call banner in Flutter. Best-effort."""
-	try:
-		from frappe.push_notification import PushNotification
-		pn = PushNotification("Default")
-		if not pn.is_enabled():
-			return
-		display = caller if caller else "Unknown"
-		for agent in agents:
-			user_id = agent.get("user")
-			if not user_id:
-				continue
-			try:
+	"""Send FCM push + Frappe Desk realtime alert to all Exotel agents. Best-effort."""
+	display = caller if caller else "Unknown"
+	realtime_payload = {
+		"type": "incoming_call",
+		"from": caller,
+		"caller_id": virtual_number,
+		"title": "Incoming Call",
+		"body": "Call from " + display,
+	}
+	for agent in agents:
+		user_id = agent.get("user")
+		if not user_id:
+			continue
+		# Frappe Desk real-time notification (browser)
+		try:
+			frappe.publish_realtime(
+				event="incoming_call",
+				message=realtime_payload,
+				user=user_id,
+			)
+		except Exception:
+			pass
+		# FCM push (mobile)
+		try:
+			from frappe.push_notification import PushNotification
+			pn = PushNotification("Default")
+			if pn.is_enabled():
 				pn.send_notification_to_user(
 					user_id=user_id,
 					title="Incoming Call",
 					body="Call from " + display,
 					data={"type": "incoming_call", "from": caller, "caller_id": virtual_number},
 				)
-			except Exception:
-				pass
-	except Exception:
-		pass
+		except Exception:
+			pass
