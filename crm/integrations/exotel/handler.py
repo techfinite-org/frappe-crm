@@ -418,6 +418,7 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 			frappe.db.commit()
 		except Exception:
 			pass
+
 		# Also publish realtime for browsers with working SocketIO
 		try:
 			frappe.publish_realtime(
