@@ -397,24 +397,26 @@ def inbound_routing(**kwargs):
 
 
 def _notify_agents_of_inbound_call(caller, virtual_number, agents):
-	"""Send FCM push + Frappe Desk realtime alert to all Exotel agents. Best-effort."""
+	"""Notify all Exotel agents of an inbound call via Desk popup + FCM. Best-effort."""
 	display = caller if caller else "Unknown"
-	realtime_payload = {
-		"type": "incoming_call",
-		"from": caller,
-		"caller_id": virtual_number,
-		"title": "Incoming Call",
-		"body": "Call from " + display,
-	}
 	for agent in agents:
 		user_id = agent.get("user")
 		if not user_id:
 			continue
-		# Frappe Desk real-time notification (browser)
+		# Frappe Desk real-time popup — must use "exotel_call" event with the
+		# exact fields ExotelCallUI.vue expects to show the incoming call popup.
 		try:
 			frappe.publish_realtime(
-				event="incoming_call",
-				message=realtime_payload,
+				event="exotel_call",
+				message={
+					"EventType": "Dial",
+					"Direction": "incoming",
+					"Status": "busy",
+					"From": caller,
+					"CallFrom": caller,
+					"To": virtual_number,
+					"AgentEmail": user_id,
+				},
 				user=user_id,
 			)
 		except Exception:
