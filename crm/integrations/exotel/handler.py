@@ -323,7 +323,7 @@ def inbound_routing(**kwargs):
 	sticky_days = cint(_safe_get("sticky_agent_duration") or 30)
 	enable_sticky = _safe_get("enable_sticky_agent", default=1)
 	record_call = _safe_get("record_call", default=0)
-	ringing_duration = cint(_safe_get("ringing_duration") or 20)
+	ringing_duration = cint(_safe_get("ringing_duration") or 40)
 
 	agent_numbers = []
 
@@ -367,7 +367,11 @@ def inbound_routing(**kwargs):
 
 	payload = {
 		"fetch_after_attempt": False,
-		"destination": {"numbers": agent_numbers},
+		"destination": {
+			"type": "number",
+			"numbers": agent_numbers,
+			"strategy": "simultaneous",
+		},
 		"record": bool(record_call),
 		"max_ringing_duration": ringing_duration,
 		"max_conversation_duration": 3600,
@@ -385,6 +389,11 @@ def inbound_routing(**kwargs):
 		"max_ringing_duration": payload["max_ringing_duration"],
 		"max_conversation_duration": payload["max_conversation_duration"],
 	})
+	# Debug: log what we returned so we can verify format in web.log
+	import frappe as _f
+	_f.logger(__name__).info(
+		"inbound_routing response: caller=%s numbers=%s", caller, agent_numbers
+	)
 
 
 def _notify_agents_of_inbound_call(caller, virtual_number, agents):
