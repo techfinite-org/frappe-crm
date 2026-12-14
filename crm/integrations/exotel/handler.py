@@ -403,8 +403,22 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 		user_id = agent.get("user")
 		if not user_id:
 			continue
-		# Frappe Desk real-time popup — must use "exotel_call" event with the
-		# exact fields ExotelCallUI.vue expects to show the incoming call popup.
+		# Frappe Desk notification (bell icon) — uses HTTP polling so it works
+		# even without a live SocketIO connection.
+		try:
+			notif = frappe.get_doc({
+				"doctype": "Notification Log",
+				"subject": "Incoming Call from " + display,
+				"email_content": "Customer " + display + " is calling " + (virtual_number or ""),
+				"type": "Alert",
+				"for_user": user_id,
+				"from_user": "Administrator",
+			})
+			notif.insert(ignore_permissions=True)
+			frappe.db.commit()
+		except Exception:
+			pass
+		# Also publish realtime for browsers with working SocketIO
 		try:
 			frappe.publish_realtime(
 				event="exotel_call",
