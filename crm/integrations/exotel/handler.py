@@ -373,13 +373,18 @@ def inbound_routing(**kwargs):
 		"max_conversation_duration": 3600,
 	}
 
-	# Exotel expects raw JSON — bypass Frappe's message wrapper
-	frappe.local.response["type"] = "json"
-	frappe.local.response["http_status_code"] = 200
-	frappe.local.response.update(payload)
-	# Remove Frappe's default 'message' key so Exotel gets clean JSON
-	frappe.local.response.pop("message", None)
-	return payload
+	# Return raw JSON to Exotel — bypass Frappe's {"message":...} wrapper.
+	# DO NOT return payload here: returning a value causes Frappe to re-add
+	# the "message" key, which breaks Exotel Connect applet parsing.
+	frappe.local.response.clear()
+	frappe.local.response.update({
+		"http_status_code": 200,
+		"fetch_after_attempt": payload["fetch_after_attempt"],
+		"destination": payload["destination"],
+		"record": payload["record"],
+		"max_ringing_duration": payload["max_ringing_duration"],
+		"max_conversation_duration": payload["max_conversation_duration"],
+	})
 
 
 def _notify_agents_of_inbound_call(caller, virtual_number, agents):
