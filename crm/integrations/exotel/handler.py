@@ -483,6 +483,15 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 		# Frappe Desk notification (bell icon) — uses HTTP polling so it works
 		# even without a live SocketIO connection.
 		try:
+			# Look up the CRM Call Log for this caller so the notification
+			# links to it — without document_type/document_name Frappe Desk
+			# navigates to /undefined when the user clicks the bell entry.
+			call_log_id = frappe.db.get_value(
+				"CRM Call Log",
+				{"from": ["like", f"%{caller}%"], "type": "Incoming"},
+				"name",
+				order_by="creation desc",
+			)
 			notif = frappe.get_doc({
 				"doctype": "Notification Log",
 				"subject": "Incoming Call from " + display,
@@ -490,6 +499,8 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 				"type": "Alert",
 				"for_user": user_id,
 				"from_user": "Administrator",
+				"document_type": "CRM Call Log",
+				"document_name": call_log_id or "",
 			})
 			notif.insert(ignore_permissions=True)
 			frappe.db.commit()
