@@ -52,6 +52,15 @@
           :value="selectedLog.traceback"
         />
       </div>
+
+      <div v-if="selectedLog.applied_defaults">
+        <Textarea
+          class="h-[150px]"
+          :label="__('Applied Defaults')"
+          disabled
+          :value="selectedLog.applied_defaults"
+        />
+      </div>
     </div>
   </div>
 
@@ -100,7 +109,7 @@ const selectedLog = ref(null)
 
 const failedLeadSyncLogList = createListResource({
   doctype: 'Failed Lead Sync Log',
-  fields: ['name', 'type', 'lead_data', 'traceback'],
+  fields: ['name', 'type', 'lead_data', 'traceback', 'meta_form', 'applied_defaults'],
   filters: {
     source: props.source,
   },
@@ -115,6 +124,10 @@ const columns = [
   {
     label: __('Type'),
     key: 'type',
+  },
+  {
+    label: __('Meta Form'),
+    key: 'meta_form',
   },
 ]
 
