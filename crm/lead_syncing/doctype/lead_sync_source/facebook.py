@@ -17,6 +17,50 @@ def get_fb_graph_api_url(endpoint: str) -> str:
 	return f"{FB_GRAPH_API_BASE}/{FB_GRAPH_API_VERSION}/{endpoint}"
 
 
+class LeadDataBuilder:
+	"""Builds CRM Lead data from form-submitted values and configured form defaults.
+
+	Default values take priority over form-submitted values for the same field,
+	ensuring that configured fixed defaults always apply regardless of what
+	the Meta form returns.
+
+	This follows the Builder pattern to separate lead data construction from
+	the sync orchestration logic in FacebookSyncSource.
+	"""
+
+	def __init__(self, question_to_field_map: dict, form_default_values: dict):
+		self._question_to_field_map = question_to_field_map
+		self._form_default_values = form_default_values
+
+	def build(self, lead_field_data: list, form_id: str, lead_id: str) -> dict:
+		"""Build the final CRM lead data dict.
+
+		Steps:
+		  1. Map form-submitted answers to CRM fields via the question mapping.
+		  2. Apply configured form defaults, overriding any form-submitted values.
+		  3. Inject system fields (source, facebook_lead_id, facebook_form_id).
+		"""
+		raw_answers = {item["name"]: item["values"][0] for item in lead_field_data}
+		mapped_values = {
+			self._question_to_field_map[k]: v
+			for k, v in raw_answers.items()
+			if k in self._question_to_field_map
+		}
+
+		# Configured defaults override form-submitted values per spec
+		mapped_values.update(self._form_default_values)
+
+		mapped_values.update(
+			{
+				"source": "Facebook",
+				"facebook_lead_id": lead_id,
+				"facebook_form_id": form_id,
+			}
+		)
+
+		return mapped_values
+
+
 class FacebookSyncSource:
 	def __init__(
 		self,
@@ -40,28 +84,31 @@ class FacebookSyncSource:
 
 	def sync_single_lead(self, lead, raise_exception=False):
 		question_to_field_map = self.get_form_questions_mapping()
-		lead_data = {item["name"]: item["values"][0] for item in lead["field_data"]}
-		crm_lead_data = {
-			question_to_field_map.get(k): v for k, v in lead_data.items() if k in question_to_field_map
-		}
-		crm_lead_data["source"] = "Facebook"
-		crm_lead_data["facebook_lead_id"] = lead["id"]
-		crm_lead_data["facebook_form_id"] = self.form_id
+		form_default_values = self.get_form_default_values()
+
+		builder = LeadDataBuilder(question_to_field_map, form_default_values)
+		crm_lead_data = builder.build(lead["field_data"], self.form_id, lead["id"])
 
 		try:
 			self.validate_duplicate_lead(crm_lead_data, question_to_field_map)
-			return frappe.get_doc(
+			lead_doc = frappe.get_doc(
 				{
 					"doctype": "CRM Lead",
 					**crm_lead_data,
 				}
 			).insert(ignore_permissions=True)
+			self.create_sync_log(crm_lead_data, form_default_values)
+			return lead_doc
 		except (frappe.UniqueValidationError, DuplicateLeadError):
-			self.create_failure_log(lead, "Duplicate")
+			self.create_failure_log(lead, "Duplicate", applied_defaults=form_default_values)
 			if raise_exception:
 				raise
 		except Exception:
-			self.create_failure_log(lead, traceback=frappe.get_traceback(with_context=True))
+			self.create_failure_log(
+				lead,
+				traceback=frappe.get_traceback(with_context=True),
+				applied_defaults=form_default_values,
+			)
 			if raise_exception:
 				raise
 
@@ -99,6 +146,22 @@ class FacebookSyncSource:
 
 		return self.form_questions_mapping
 
+	def get_form_default_values(self) -> dict:
+		"""Return configured default CRM field values for this form, keyed by CRM field name.
+
+		Results are cached per-instance so the DB is queried only once per sync run.
+		"""
+		if hasattr(self, "_cached_form_default_values"):
+			return self._cached_form_default_values
+
+		defaults = frappe.db.get_all(
+			"Facebook Lead Form Default Value",
+			filters={"parent": self.form_id},
+			fields=["crm_field", "value"],
+		)
+		self._cached_form_default_values = {row["crm_field"]: row["value"] for row in defaults}
+		return self._cached_form_default_values
+
 	@property
 	def last_synced_at(self):
 		return frappe.db.get_value(
@@ -106,7 +169,11 @@ class FacebookSyncSource:
 		)
 
 	def create_failure_log(
-		self, lead_data: dict | None = None, type: str = "Failure", traceback: str | None = None
+		self,
+		lead_data: dict | None = None,
+		type: str = "Failure",
+		traceback: str | None = None,
+		applied_defaults: dict | None = None,
 	):
 		return frappe.get_doc(
 			{
@@ -114,7 +181,22 @@ class FacebookSyncSource:
 				"type": type,
 				"lead_data": frappe.as_json(lead_data),
 				"source": self.get_source_name(),
+				"meta_form": self.form_id,
+				"applied_defaults": frappe.as_json(applied_defaults) if applied_defaults else None,
 				"traceback": traceback,
+			}
+		).insert(ignore_permissions=True)
+
+	def create_sync_log(self, lead_data: dict, applied_defaults: dict) -> None:
+		"""Log a successful lead sync, capturing the meta form, mapped values, and applied defaults."""
+		frappe.get_doc(
+			{
+				"doctype": "Failed Lead Sync Log",
+				"type": "Synced",
+				"lead_data": frappe.as_json(lead_data),
+				"source": self.get_source_name(),
+				"meta_form": self.form_id,
+				"applied_defaults": frappe.as_json(applied_defaults) if applied_defaults else None,
 			}
 		).insert(ignore_permissions=True)
 
