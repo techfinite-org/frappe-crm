@@ -151,6 +151,27 @@
               }"
             />
           </div>
+
+          <!-- Default CRM Field Values Grid -->
+          <div
+            v-if="
+              syncSource.facebook_lead_form &&
+              mappingFormDocResource &&
+              mappingFormDocResource.document?.doc
+            "
+            class="mt-4"
+          >
+            <div class="mb-2 text-sm font-medium text-ink-gray-7">
+              {{ __('Default CRM Field Values') }}
+            </div>
+            <Grid
+              v-model="mappingFormDocResource.document.doc.default_values"
+              v-model:parent="mappingFormDocResource.document.doc"
+              doctype="Facebook Lead Form Default Value"
+              parentDoctype="Facebook Lead Form"
+              parentFieldname="default_values"
+            />
+          </div>
         </div>
 
         <div v-if="tab.label == 'Failure Logs'" class="mt-4">
