@@ -1,4 +1,5 @@
 import frappe
+from frappe.utils import cint, now_datetime, add_days
 import requests
 from frappe import _
 from frappe.integrations.utils import create_request_log
@@ -108,6 +109,8 @@ def make_a_call(to_number: str, from_number: str | None = None, caller_id: str |
 			},
 		)
 		response.raise_for_status()
+	except requests.exceptions.ConnectionError as e:
+		frappe.throw(_("Could not reach Exotel API. Check your server\'s internet connection."), title=_("Network Error"))
 	except requests.exceptions.HTTPError:
 		if exc := response.json().get("RestException"):
 			frappe.throw(exc.get("Message"), title=_("Exotel Exception"))
@@ -142,9 +145,12 @@ def get_exotel_endpoint(action=None, version="v1"):
 
 
 def get_all_exophones():
-	endpoint = get_exotel_endpoint("IncomingPhoneNumbers", "v2_beta")
-	response = requests.get(endpoint)
-	return [phone.get("friendly_name") for phone in response.json().get("incoming_phone_numbers", [])]
+	try:
+		endpoint = get_exotel_endpoint("IncomingPhoneNumbers", "v2_beta")
+		response = requests.get(endpoint, timeout=5)
+		return [phone.get("friendly_name") for phone in response.json().get("incoming_phone_numbers", [])]
+	except Exception:
+		return []
 
 
 def get_status_updater_url():
@@ -287,3 +293,237 @@ def update_call_log(call_payload, status="Ringing", call_log=None):
 	except Exception:
 		frappe.log_error(title="Error while updating call record")
 		frappe.db.commit()
+
+def _normalise_phone(number: str) -> str:
+	"""Return a bare 10-digit Indian mobile, stripping +91 or a leading 0."""
+	n = (number or "").strip().lstrip("+")
+	if n.startswith("91") and len(n) > 10:
+		n = n[2:]
+	elif n.startswith("0") and len(n) == 11:
+		n = n[1:]
+	return n
+
+
+@frappe.whitelist(allow_guest=True)
+def inbound_routing(**kwargs):
+	"""
+	Called by Exotel Connect applet (dynamic Primary URL) when a customer calls
+	the Exotel virtual number. Returns JSON telling Exotel which agent(s) to dial.
+
+	Exotel sends: CallSid, From (customer), To (virtual number), Direction, etc.
+	"""
+	caller = _normalise_phone(kwargs.get("From") or kwargs.get("from") or "")
+
+	settings = get_exotel_settings()
+	# Read optional fields with safe fallbacks (fields may not exist in older schema)
+	def _safe_get(field, default=None):
+		try:
+			return frappe.db.get_single_value("CRM Exotel Settings", field)
+		except Exception:
+			return default
+
+	sticky_days = cint(_safe_get("sticky_agent_duration") or 30)
+	enable_sticky = _safe_get("enable_sticky_agent", default=1)
+	record_call = _safe_get("record_call", default=0)
+	ringing_duration = cint(_safe_get("ringing_duration") or 40)
+
+	agent_numbers = []
+
+	# 1. Sticky agent: find the agent who last spoke to this caller within sticky_days
+	if enable_sticky and caller:
+		cutoff = add_days(now_datetime(), -sticky_days)
+		last_log = frappe.db.get_all(
+			"CRM Call Log",
+			filters={
+				"from": ["like", f"{caller}%"],
+				"creation": [">", cutoff],
+			},
+			fields=["receiver"],
+			order_by="creation desc",
+			limit=1,
+		)
+		if last_log and last_log[0].get("receiver"):
+			agent_email = last_log[0]["receiver"]
+			mobile = frappe.db.get_value("CRM Telephony Agent", {"user": agent_email}, "mobile_no")
+			if mobile:
+				agent_numbers.append(mobile)
+
+	# 2. Fall back to all active telephony agents (round-robin: order by last call asc)
+	all_agents = frappe.db.get_all(
+		"CRM Telephony Agent",
+		filters={"default_medium": "Exotel"},
+		fields=["mobile_no", "user"],
+		order_by="creation asc",
+	)
+	for agent in all_agents:
+		if agent.get("mobile_no") and agent["mobile_no"] not in agent_numbers:
+			agent_numbers.append(agent["mobile_no"])
+
+
+	# 3. Create / update CRM Call Log for the inbound call
+	call_sid = kwargs.get("CallSid") or kwargs.get("callsid") or ""
+	call_status = kwargs.get("CallStatus") or kwargs.get("callstatus") or "in-progress"
+	dial_whom = kwargs.get("DialWhomNumber") or ""
+	try:
+		_handle_inbound_call_log(
+			call_sid=call_sid,
+			caller=caller,
+			virtual_number=kwargs.get("To", ""),
+			agent_numbers=agent_numbers,
+			all_agents=all_agents,
+			dial_whom=dial_whom,
+			call_status=call_status,
+			kwargs=kwargs,
+		)
+	except Exception:
+		frappe.log_error(title="inbound call log error")
+
+	# 4. FCM push so Flutter shows incoming call banner
+	_notify_agents_of_inbound_call(
+		caller, kwargs.get("To", ""),
+		frappe.db.get_all("CRM Telephony Agent", filters={"default_medium": "Exotel"}, fields=["user"]),
+	)
+
+	payload = {
+		"fetch_after_attempt": False,
+		"destination": {
+			"type": "number",
+			"numbers": agent_numbers,
+			"strategy": "simultaneous",
+		},
+		"record": bool(record_call),
+		"max_ringing_duration": ringing_duration,
+		"max_conversation_duration": 3600,
+	}
+
+	# Return raw JSON to Exotel — bypass Frappe's {"message":...} wrapper.
+	# DO NOT return payload here: returning a value causes Frappe to re-add
+	# the "message" key, which breaks Exotel Connect applet parsing.
+	frappe.local.response.clear()
+	frappe.local.response.update({
+		"http_status_code": 200,
+		"fetch_after_attempt": payload["fetch_after_attempt"],
+		"destination": payload["destination"],
+		"record": payload["record"],
+		"max_ringing_duration": payload["max_ringing_duration"],
+		"max_conversation_duration": payload["max_conversation_duration"],
+	})
+
+
+
+def _handle_inbound_call_log(call_sid, caller, virtual_number, agent_numbers, all_agents, dial_whom, call_status, kwargs):
+	"""Create or update a CRM Call Log for inbound Exotel calls."""
+	if not call_sid:
+		return
+
+	crm_status = get_call_log_status(
+		{"CallStatus": call_status, "DialCallStatus": call_status},
+		direction="inbound",
+	) or "In Progress"
+
+	# Find agent whose number was dialed (if known)
+	agent_user = None
+	if dial_whom:
+		dn = _normalise_phone(dial_whom)
+		for ag in all_agents:
+			mob = _normalise_phone(ag.get("mobile_no") or "")
+			if mob and mob == dn:
+				agent_user = ag.get("user")
+				break
+
+	if frappe.db.exists("CRM Call Log", call_sid):
+		call_log = frappe.get_doc("CRM Call Log", call_sid)
+		call_log.status = crm_status
+		if agent_user:
+			call_log.receiver = agent_user
+		duration = kwargs.get("DialCallDuration") or kwargs.get("ConversationDuration") or ""
+		if duration:
+			try:
+				call_log.duration = int(duration)
+			except Exception:
+				pass
+		call_log.save(ignore_permissions=True)
+		frappe.db.commit()
+	else:
+		# Initial creation — create_call_log already commits
+		call_log = create_call_log(
+			call_id=call_sid,
+			from_number=caller,
+			to_number=virtual_number,
+			medium=virtual_number,
+			call_type="Incoming",
+			agent=agent_user,
+			status=crm_status,
+		)
+
+
+def _notify_agents_of_inbound_call(caller, virtual_number, agents):
+	"""Notify all Exotel agents of an inbound call via Desk popup + FCM. Best-effort."""
+	display = caller if caller else "Unknown"
+	for agent in agents:
+		user_id = agent.get("user")
+		if not user_id:
+			continue
+		# Frappe Desk notification (bell icon) — uses HTTP polling so it works
+		# even without a live SocketIO connection.
+		try:
+			# Look up the CRM Call Log for this caller so the notification
+			# links to it — without document_type/document_name Frappe Desk
+			# navigates to /undefined when the user clicks the bell entry.
+			call_log_id = frappe.db.get_value(
+				"CRM Call Log",
+				{"from": ["like", f"{caller}%"], "type": "Incoming"},
+				"name",
+				order_by="creation desc",
+			)
+			notif = frappe.get_doc({
+				"doctype": "Notification Log",
+				"subject": "Incoming Call from " + display,
+				"email_content": "Customer " + display + " is calling " + (virtual_number or ""),
+				"type": "Alert",
+				"for_user": user_id,
+				"from_user": "Administrator",
+				"document_type": "CRM Call Log",
+				"document_name": call_log_id or "",
+			})
+			notif.insert(ignore_permissions=True)
+			frappe.db.commit()
+		except Exception:
+			frappe.log_error(title="inbound call log error")
+
+		# Also publish realtime for browsers with working SocketIO
+		try:
+			frappe.publish_realtime(
+				event="exotel_call",
+				message={
+					"EventType": "Dial",
+					"Direction": "incoming",
+					"Status": "busy",
+					"From": caller,
+					"CallFrom": caller,
+					"To": virtual_number,
+					"AgentEmail": user_id,
+				},
+				user=user_id,
+			)
+		except Exception:
+			frappe.log_error(title="inbound call log error")
+		# FCM push (mobile)
+		try:
+			from frappe.push_notification import PushNotification
+			pn = PushNotification("Default")
+			if pn.is_enabled():
+				pn.send_notification_to_user(
+					user_id=user_id,
+					title="Incoming Call",
+					body="Call from " + display,
+					data={
+                    "type": "incoming_call",
+                    "caller_number": caller,
+                    "caller_name": display,
+                    "document_type": "CRM Call Log",
+                    "document_name": call_log_id or "",
+                },
+				)
+		except Exception:
+			frappe.log_error(title="inbound call log error")
