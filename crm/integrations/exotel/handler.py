@@ -335,7 +335,7 @@ def inbound_routing(**kwargs):
 		last_log = frappe.db.get_all(
 			"CRM Call Log",
 			filters={
-				"from": ["like", f"%{caller}%"],
+				"from": ["like", f"{caller}%"],
 				"creation": [">", cutoff],
 			},
 			fields=["receiver"],
@@ -376,7 +376,7 @@ def inbound_routing(**kwargs):
 			kwargs=kwargs,
 		)
 	except Exception:
-		pass
+		frappe.log_error(title="inbound call log error")
 
 	# 4. FCM push so Flutter shows incoming call banner
 	_notify_agents_of_inbound_call(
@@ -408,11 +408,7 @@ def inbound_routing(**kwargs):
 		"max_ringing_duration": payload["max_ringing_duration"],
 		"max_conversation_duration": payload["max_conversation_duration"],
 	})
-	# Debug: log what we returned so we can verify format in web.log
-	import frappe as _f
-	_f.logger(__name__).info(
-		"inbound_routing response: caller=%s numbers=%s", caller, agent_numbers
-	)
+
 
 
 def _handle_inbound_call_log(call_sid, caller, virtual_number, agent_numbers, all_agents, dial_whom, call_status, kwargs):
@@ -476,7 +472,7 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 			# navigates to /undefined when the user clicks the bell entry.
 			call_log_id = frappe.db.get_value(
 				"CRM Call Log",
-				{"from": ["like", f"%{caller}%"], "type": "Incoming"},
+				{"from": ["like", f"{caller}%"], "type": "Incoming"},
 				"name",
 				order_by="creation desc",
 			)
@@ -493,7 +489,7 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 			notif.insert(ignore_permissions=True)
 			frappe.db.commit()
 		except Exception:
-			pass
+			frappe.log_error(title="inbound call log error")
 
 		# Also publish realtime for browsers with working SocketIO
 		try:
@@ -511,7 +507,7 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 				user=user_id,
 			)
 		except Exception:
-			pass
+			frappe.log_error(title="inbound call log error")
 		# FCM push (mobile)
 		try:
 			from frappe.push_notification import PushNotification
@@ -521,7 +517,13 @@ def _notify_agents_of_inbound_call(caller, virtual_number, agents):
 					user_id=user_id,
 					title="Incoming Call",
 					body="Call from " + display,
-					data={"type": "incoming_call", "from": caller, "caller_id": virtual_number},
+					data={
+                    "type": "incoming_call",
+                    "caller_number": caller,
+                    "caller_name": display,
+                    "document_type": "CRM Call Log",
+                    "document_name": call_log_id or "",
+                },
 				)
 		except Exception:
-			pass
+			frappe.log_error(title="inbound call log error")
