@@ -52,6 +52,34 @@ class CRMCallLog(Document):
 			self.id = generate_hash(length=12)
 		if not self.telephony_medium:
 			self.telephony_medium = "Manual"
+		if self.telephony_medium == "Manual":
+			self._set_manual_agent()
+			self._auto_link_contact()
+
+	def _set_manual_agent(self):
+		if self.type == "Outgoing" and not self.caller:
+			self.caller = frappe.session.user
+		elif self.type == "Incoming" and not self.receiver:
+			self.receiver = frappe.session.user
+
+	def _auto_link_contact(self):
+		if self.reference_doctype and self.reference_docname:
+			return
+		contact_number = self.get("from") if self.type == "Incoming" else self.to
+		if not contact_number:
+			return
+		contact = get_contact_by_phone_number(contact_number)
+		if not contact.get("name"):
+			return
+		doctype = "Contact"
+		docname = contact.get("name")
+		if contact.get("lead"):
+			doctype = "CRM Lead"
+			docname = contact.get("lead")
+		elif contact.get("deal"):
+			doctype = "CRM Deal"
+			docname = contact.get("deal")
+		self.link_with_reference_doc(doctype, docname)
 
 	@staticmethod
 	def default_list_data():
