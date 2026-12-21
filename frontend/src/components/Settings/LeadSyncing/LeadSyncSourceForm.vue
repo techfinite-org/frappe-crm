@@ -151,6 +151,39 @@
               }"
             />
           </div>
+
+          <!-- Default CRM Field Values Grid (#1504) -->
+          <div
+            v-if="
+              syncSource.facebook_lead_form &&
+              mappingFormDocResource &&
+              mappingFormDocResource.document?.doc
+            "
+            class="mt-6"
+          >
+            <label class="text-sm font-semibold text-ink-gray-7 mb-2 block">
+              {{ __('Default CRM Field Values') }}
+            </label>
+            <p class="text-xs text-ink-gray-5 mb-3">
+              {{ __('Stamped onto every lead from this form, overriding submitted values.') }}
+            </p>
+            <Grid
+              v-model="mappingFormDocResource.document.doc.default_values"
+              v-model:parent="mappingFormDocResource.document.doc"
+              doctype="Facebook Lead Form Default Value"
+              parentDoctype="Facebook Lead Form"
+              parentFieldname="default_values"
+              :overrides="{
+                fields: [
+                  {
+                    fieldname: 'crm_field',
+                    options: leadFields,
+                    placeholder: __('Select CRM Field'),
+                  },
+                ],
+              }"
+            />
+          </div>
         </div>
 
         <div v-if="tab.label == 'Failure Logs'" class="mt-4">
