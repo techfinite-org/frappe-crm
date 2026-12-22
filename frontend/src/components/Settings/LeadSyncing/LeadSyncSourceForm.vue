@@ -151,6 +151,35 @@
               }"
             />
           </div>
+
+          <!-- Default CRM Field Values Grid -->
+          <div
+            v-if="
+              syncSource.facebook_lead_form &&
+              mappingFormDocResource &&
+              mappingFormDocResource.document?.doc
+            "
+            class="mt-4"
+          >
+            <div class="mb-2 text-sm font-medium text-ink-gray-7">
+              {{ __('Default CRM Field Values') }}
+            </div>
+            <p class="mb-3 text-xs text-ink-gray-5">
+              {{
+                __(
+                  'These default values are automatically applied to CRM fields when leads are synced.',
+                )
+              }}
+            </p>
+            <Grid
+              v-model="mappingFormDocResource.document.doc.default_values"
+              v-model:parent="mappingFormDocResource.document.doc"
+              doctype="Facebook Lead Form Default Value"
+              parentDoctype="Facebook Lead Form"
+              parentFieldname="default_values"
+              :overrides="defaultValuesOverrides"
+            />
+          </div>
         </div>
 
         <div v-if="tab.label == 'Failure Logs'" class="mt-4">
@@ -174,6 +203,7 @@ import {
   toast,
   ErrorMessage,
   Tabs,
+  createResource,
 } from 'frappe-ui'
 
 import { getMeta } from '@/stores/meta'
@@ -357,19 +387,71 @@ watch(
   },
 )
 
-const { getFields: getCRMLeadFields } = getMeta('CRM Lead')
+// ── CRM Lead field metadata ─────────────────────────────────────────────
+// Served by sleepqure's whitelisted endpoint, which reads a Redis cache that
+// is invalidated whenever CRM Lead's shape changes. The same list backs the
+// save-path validator, so the dropdown the user sees and the rules the save
+// path enforces cannot drift apart.
+const crmLeadFields = createResource({
+  url: 'sleepqure.api.meta_lead.fields.get_crm_lead_field_meta',
+  cache: ['crm-lead-field-meta'],
+  auto: true,
+})
+
+// O(1) fieldname → {fieldtype, options, label} lookup. The grid resolves an
+// override for every cell of every row on every render, so this has to be a
+// memoised Map rather than a scan of the payload.
+const crmFieldMeta = computed(() => {
+  const map = new Map()
+  for (const field of crmLeadFields.data?.fields || []) {
+    map.set(field.fieldname, field)
+  }
+  return map
+})
 
 const leadFields = computed(() => {
-  const _fields = getCRMLeadFields() || []
-  if (!_fields.length) return []
+  const meta = crmFieldMeta.value
+  if (!meta.size) return []
 
-  return _fields.map((field) => {
-    return {
-      label: field.label,
-      value: field.fieldname,
-    }
-  })
+  return [...meta.values()].map((field) => ({
+    label: field.label,
+    value: field.fieldname,
+  }))
 })
+
+// Dynamic override for the Default CRM Field Values grid. `crm_field` is a
+// searchable dropdown of settable CRM Lead fields; `value` changes control
+// based on the field picked in the same row.
+const defaultValuesOverrides = computed(() => ({
+  fields: (field, row) => {
+    if (field.fieldname === 'crm_field') {
+      return {
+        fieldtype: 'Autocomplete',
+        options: leadFields.value,
+        placeholder: __('Select CRM Field'),
+      }
+    }
+
+    if (field.fieldname !== 'value') return {}
+
+    const meta = crmFieldMeta.value.get(row?.crm_field)
+    if (!meta) {
+      return { placeholder: __('Select CRM Field first') }
+    }
+
+    if (meta.fieldtype === 'Link' || meta.fieldtype === 'Select') {
+      // Link → records of the linked doctype; Select → its options. Grid
+      // normalises a raw newline-separated Select string for us.
+      return {
+        fieldtype: meta.fieldtype,
+        options: meta.options,
+        placeholder: __('Select value'),
+      }
+    }
+
+    return { placeholder: meta.label }
+  },
+}))
 
 function getSourceDocResource(name) {
   return useDocument('Lead Sync Source', name, {

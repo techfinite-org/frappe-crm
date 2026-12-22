@@ -11,7 +11,9 @@
   "column_break_ahyo",
   "form_name",
   "section_break_iqhq",
-  "questions"
+  "questions",
+  "section_break_defaults",
+  "default_values"
  ],
  "fields": [
   {
@@ -46,13 +48,24 @@
    "fieldtype": "Table",
    "label": "Questions",
    "options": "Facebook Lead Form Question"
+  },
+  {
+   "fieldname": "section_break_defaults",
+   "fieldtype": "Section Break",
+   "label": "Default CRM Field Values"
+  },
+  {
+   "fieldname": "default_values",
+   "fieldtype": "Table",
+   "label": "Default Values",
+   "options": "Facebook Lead Form Default Value"
   }
  ],
  "grid_page_length": 50,
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-02-23 12:45:22.196877",
+ "modified": "2026-12-15 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Lead Syncing",
  "name": "Facebook Lead Form",

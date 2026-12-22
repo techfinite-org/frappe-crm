@@ -16,7 +16,9 @@ class FailedLeadSyncLog(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
+		applied_defaults: DF.Code | None
 		lead_data: DF.Code | None
+		meta_form: DF.Link | None
 		source: DF.Link | None
 		traceback: DF.Code | None
 		type: DF.Literal["Duplicate", "Failure", "Synced"]

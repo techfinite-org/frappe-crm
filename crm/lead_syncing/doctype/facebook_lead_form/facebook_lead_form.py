@@ -15,10 +15,14 @@ class FacebookLeadForm(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
+		from crm.lead_syncing.doctype.facebook_lead_form_default_value.facebook_lead_form_default_value import (
+			FacebookLeadFormDefaultValue,
+		)
 		from crm.lead_syncing.doctype.facebook_lead_form_question.facebook_lead_form_question import (
 			FacebookLeadFormQuestion,
 		)
 
+		default_values: DF.Table[FacebookLeadFormDefaultValue]
 		form_name: DF.Data | None
 		id: DF.Data | None
 		page: DF.Link
@@ -27,6 +31,9 @@ class FacebookLeadForm(Document):
 
 	def validate(self):
 		self.check_mandatory_crm_fields_mapped()
+		# Default CRM Field Values are validated by the single validator in
+		# sleepqure (hooks: Facebook Lead Form → validate), which shares its
+		# settable-field list with the grid UI. Do not duplicate it here.
 
 	def check_mandatory_crm_fields_mapped(self):
 		# right now only first name is mandatory
