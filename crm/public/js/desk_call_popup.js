@@ -14,7 +14,6 @@
   if (window.__exotelPopupRunning) return;
   window.__exotelPopupRunning = true;
 
-  var LOG = '[ExotelPopup]';
   var initialized = false;
   var lastSeenName = '__none__'; // sentinel so first real notification always fires
 
@@ -83,7 +82,6 @@
           // First poll: set baseline to the current latest notification
           lastSeenName = rows.length > 0 ? rows[0].name : '__none__';
           initialized = true;
-          console.log(LOG, 'ready. user=' + frappe.session.user + ' baseline=' + lastSeenName);
           return;
         }
 
@@ -92,7 +90,6 @@
           var notif = rows[0];
           lastSeenName = notif.name;
           var caller = (notif.subject || '').replace('Incoming Call from', '').trim();
-          console.log(LOG, 'TOAST for', caller, '| name=' + notif.name);
           showCallToast(caller);
         }
       },
@@ -104,7 +101,6 @@
       setTimeout(startPolling, 500);
       return;
     }
-    console.log(LOG, 'starting');
     poll(); // immediate first poll sets baseline
     setInterval(poll, 4000);
   }, 1500);
