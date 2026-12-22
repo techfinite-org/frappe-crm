@@ -8,6 +8,11 @@
   "enabled",
   "column_break_uxtz",
   "record_call",
+  "section_break_inbound",
+  "enable_sticky_agent",
+  "sticky_agent_duration",
+  "column_break_inbound",
+  "ringing_duration",
   "section_break_kfez",
   "account_sid",
   "subdomain",
@@ -91,6 +96,40 @@
    "fieldtype": "Data",
    "label": "Subdomain",
    "mandatory_depends_on": "enabled"
+  },
+  {
+   "depends_on": "enabled",
+   "fieldname": "section_break_inbound",
+   "fieldtype": "Section Break",
+   "label": "Inbound Call Routing"
+  },
+  {
+   "default": "1",
+   "depends_on": "enabled",
+   "fieldname": "enable_sticky_agent",
+   "fieldtype": "Check",
+   "label": "Enable Sticky Agent Routing",
+   "description": "Route inbound calls to the agent who last spoke to the customer"
+  },
+  {
+   "default": "30",
+   "depends_on": "eval:doc.enabled && doc.enable_sticky_agent",
+   "fieldname": "sticky_agent_duration",
+   "fieldtype": "Int",
+   "label": "Sticky Agent Duration (Days)",
+   "description": "Number of days to remember the last agent for a caller"
+  },
+  {
+   "fieldname": "column_break_inbound",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "20",
+   "depends_on": "enabled",
+   "fieldname": "ringing_duration",
+   "fieldtype": "Int",
+   "label": "Ringing Duration Per Agent (Seconds)",
+   "description": "How long each agent's phone rings before trying the next"
   }
  ],
  "index_web_pages_for_search": 1,

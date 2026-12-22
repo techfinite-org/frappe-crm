@@ -239,7 +239,7 @@ import { globalStore } from '@/stores/global'
 import { sessionStore } from '@/stores/session'
 import { useDraggable, useWindowSize } from '@vueuse/core'
 import { TextEditor, Avatar, Button, createResource, toast } from 'frappe-ui'
-import { ref, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 
 const { $socket } = globalStore()
@@ -404,29 +404,77 @@ function makeOutgoingCall(number) {
   })
 }
 
+// Track last seen notification to avoid re-showing
+// Frappe datetime format is "YYYY-MM-DD HH:MM:SS" (UTC); ISO format sorts
+// after MySQL datetime strings due to the "T" separator, so the filter
+// creation > lastNotifTime would never match. Use space separator instead.
+function frappeNow() {
+  return new Date().toISOString().replace("T", " ").substring(0, 19)
+}
+let lastNotifTime = frappeNow()
+let pollInterval = null
+
+function showIncomingCallPopup(callerNumber) {
+  if (showCallPopup.value || showSmallCallPopup.value) return
+  phoneNumber.value = callerNumber
+  callStatus.value = 'Incoming call'
+  showCallPopup.value = true
+}
+
+function startIncomingCallPoller() {
+  pollInterval = setInterval(async () => {
+    if (showCallPopup.value || showSmallCallPopup.value) return
+    try {
+      const result = await call(
+        'frappe.client.get_list',
+        {
+          doctype: 'Notification Log',
+          filters: [
+            ['for_user', '=', sessionStore().user.value],
+            ['subject', 'like', 'Incoming Call from%'],
+            ['creation', '>', lastNotifTime],
+          ],
+          fields: ['name', 'subject', 'creation'],
+          order_by: 'creation desc',
+          limit: 1,
+        },
+      )
+
+      if (result && result.length > 0) {
+        lastNotifTime = (result[0].creation || "").substring(0, 19)
+        // Extract caller number from subject "Incoming Call from XXXXXXXXXX"
+        const match = result[0].subject.match(/Incoming Call from (.+)/)
+        const caller = match ? match[1].trim() : ''
+        showIncomingCallPopup(caller)
+      }
+    } catch (_) {}
+  }, 4000)
+}
+
 function setup() {
   $socket.on('exotel_call', (data) => {
     callData.value = data
-    console.log(data)
-
     callStatus.value = updateStatus(data)
     const { user } = sessionStore()
 
     if (!showCallPopup.value && !showSmallCallPopup.value) {
-      if (data.AgentEmail && data.AgentEmail == (user || user.value)) {
-        // Incoming call
+      if (data.AgentEmail && data.AgentEmail == user.value) {
         phoneNumber.value = data.CallFrom || data.From
         showCallPopup.value = true
       } else {
-        // Outgoing call
         phoneNumber.value = data.To
       }
     }
   })
 }
 
+onMounted(() => {
+  startIncomingCallPoller()
+})
+
 onBeforeUnmount(() => {
   $socket.off('exotel_call')
+  if (pollInterval) clearInterval(pollInterval)
 })
 
 const router = useRouter()

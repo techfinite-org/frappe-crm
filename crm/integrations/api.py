@@ -238,3 +238,29 @@ def get_contact(phone_number, country="IN", exact_match=False):
 		return contacts[0]
 
 	return {"mobile_no": phone_number}
+
+
+@frappe.whitelist()
+def make_a_call(to_number: str):
+	"""Unified click-to-call: routes to the agent configured telephony medium."""
+	medium = get_user_default_calling_medium()
+
+	if medium == "Exotel":
+		from crm.integrations.exotel.handler import make_a_call as _exotel_call
+		result = _exotel_call(to_number) or {}
+		if isinstance(result, dict):
+			result["call_provider"] = "exotel"
+		return result
+
+	elif medium == "FreePBX":
+		from crm.integrations.freepbx.handler import make_a_call as _freepbx_call
+		result = _freepbx_call(to_number) or {}
+		if isinstance(result, dict):
+			result["call_provider"] = "freepbx"
+		return result
+
+	else:
+		frappe.throw(
+			_("No calling medium configured for your account. Ask your admin to set up your Telephony Agent."),
+			title=_("Calling Not Configured"),
+		)
