@@ -151,7 +151,7 @@
                         "
                         :filters="field.filters"
                         :onCreate="
-                          (value, close) => field.create(v, field, row, close)
+                          (value, close) => field.create?.(value, field, row, close)
                         "
                         @change="(v) => fieldChange(v, field, row)"
                       />
@@ -427,6 +427,9 @@
                 :doctype="doctype"
                 :parentDoctype="parentDoctype"
                 :parentFieldname="parentFieldname"
+                :fieldPropertyOverrides="
+                  showRowList[index] ? buildRowOverrideMap(row) : null
+                "
               />
             </div>
           </template>
@@ -554,8 +557,73 @@ provide('fieldPropertyOverrides', parentFieldPropertyOverrides)
 provide('parentFieldname', props.parentFieldname)
 
 /**
+ * Apply the `overrides.fields` prop to `field` for a specific row.
+ *
+ * `overrides.fields` may be either:
+ *   - an array of static column overrides (fieldname → props), or
+ *   - a function `(field, row) => overrideObject` for cells whose control
+ *     must react to the other cells in the same row (e.g. a value column
+ *     that becomes a Link dropdown once the field column picks a Link
+ *     CRM field).
+ *
+ * When both are given the function wins for the fields it answers for.
+ */
+function applyPropOverrides(field, row) {
+  const fieldsOverride = props.overrides?.fields
+
+  if (typeof fieldsOverride === 'function') {
+    const entry = fieldsOverride(field, row)
+    return entry ? { ...field, ...entry } : field
+  }
+
+  if (Array.isArray(fieldsOverride)) {
+    const entry = fieldsOverride.find((f) => f.fieldname === field.fieldname)
+    return entry ? { ...field, ...entry } : field
+  }
+
+  return field
+}
+
+/** Array form only — used where no row is available (column-level). */
+function applyStaticOverrides(field) {
+  const fieldsOverride = props.overrides?.fields
+  if (!Array.isArray(fieldsOverride)) return field
+
+  const entry = fieldsOverride.find((f) => f.fieldname === field.fieldname)
+  return entry ? { ...field, ...entry } : field
+}
+
+/**
+ * Bring a resolved field to a renderable state. An override can change a
+ * field's type, so anything that depends on the type has to be (re)applied
+ * after the merge rather than only in `getFieldObj`.
+ */
+function finalizeField(field) {
+  let out = field
+
+  if (out.fieldtype === 'Select' && typeof out.options === 'string') {
+    out = { ...out, options: getOptions(out.options) }
+  }
+
+  if (out.fieldtype === 'Link' && out.options !== 'User' && !out.create) {
+    out = {
+      ...out,
+      create: (value, f, row, close) => {
+        const callback = (d) => {
+          if (d) fieldChange(d.name, f, row)
+        }
+        createDocument(f.options, value, close, callback)
+      },
+    }
+  }
+
+  return out
+}
+
+/**
  * Resolve field overrides for a specific row.
- * Priority: row-specific (products.qty:row_name) > column-level (products.qty) > base meta
+ * Priority: script property overrides (row > column) > `overrides.fields`
+ * (function > array) > base meta
  */
 function getRowFieldObj(field, row) {
   const ov = parentFieldPropertyOverrides.value || {}
@@ -563,13 +631,32 @@ function getRowFieldObj(field, row) {
   const rowKey = row?.name ? `${colKey}:${row.name}` : null
   const colOverrides = ov[colKey]
   const rowOverrides = rowKey ? ov[rowKey] : null
+  const hasPropOverride =
+    typeof props.overrides?.fields === 'function' ||
+    Array.isArray(props.overrides?.fields)
 
-  if (!colOverrides && !rowOverrides) return field
+  if (!hasPropOverride && !colOverrides && !rowOverrides) return field
 
-  let merged = { ...field }
-  if (colOverrides) Object.assign(merged, colOverrides)
-  if (rowOverrides) Object.assign(merged, rowOverrides)
-  return merged
+  let merged = applyPropOverrides(field, row)
+  if (colOverrides) merged = { ...merged, ...colOverrides }
+  if (rowOverrides) merged = { ...merged, ...rowOverrides }
+
+  return finalizeField(merged)
+}
+
+/**
+ * The `fieldPropertyOverrides` map for one row, so the row-edit modal
+ * renders the same dynamic controls as the inline grid.
+ */
+function buildRowOverrideMap(row) {
+  const map = {}
+  for (const baseField of fields.value) {
+    const entry = applyPropOverrides(baseField, row)
+    if (entry !== baseField) {
+      map[`${props.parentFieldname}.${baseField.fieldname}`] = entry
+    }
+  }
+  return map
 }
 
 const showRowList = ref(new Array(rows.value?.length || []).fill(false))
@@ -618,17 +705,6 @@ function getFieldObj(field) {
     Object.assign(field, scriptOverrides)
   }
 
-  if (field.fieldtype === 'Link' && field.options !== 'User') {
-    if (!field.create) {
-      field.create = (value, field, row, close) => {
-        const callback = (d) => {
-          if (d) fieldChange(d.name, field, row)
-        }
-        createDocument(field.options, value, close, callback)
-      }
-    }
-  }
-
   if (field.fieldtype === 'Link' && field.options === 'User') {
     field.fieldtype = 'User'
     field.link_filters = JSON.stringify({
@@ -644,10 +720,14 @@ function getFieldObj(field) {
     placeholder: field.placeholder || field.label,
   }
 
-  return {
-    ...fieldObjWithFilters,
-    ...props.overrides.fields?.find((f) => f.fieldname === field.fieldname),
-  }
+  // Column-level static overrides only — a function override needs a row and
+  // is resolved per row by getRowFieldObj. `hidden` / `columns` set here are
+  // what the `fields` computed uses to lay the grid out.
+  const withOverrides = applyStaticOverrides(fieldObjWithFilters)
+
+  // An override can change the fieldtype, so normalise Select options and
+  // attach a Link `create` callback after the merge, not before it.
+  return finalizeField(withOverrides)
 }
 
 const gridTemplateColumns = computed(() => {
@@ -739,6 +819,9 @@ function fieldChange(value, field, row) {
       ? value.value
       : value
 
+  // Always set directly on the row so controls without a useDocument
+  // triggerOnChange provider (e.g. standalone grids) also update correctly.
+  row[field.fieldname] = value
   triggerOnChange(field.fieldname, value, row)
 }
 

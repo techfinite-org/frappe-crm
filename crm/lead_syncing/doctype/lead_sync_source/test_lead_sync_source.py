@@ -1,13 +1,14 @@
 # Copyright (c) 2025, Frappe Technologies Pvt. Ltd. and Contributors
 # See license.txt
 
+from unittest.mock import MagicMock, patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
-from unittest.mock import patch, MagicMock
 
 from crm.lead_syncing.doctype.lead_sync_source.facebook import (
-	LeadDataBuilder,
 	FacebookSyncSource,
+	LeadDataBuilder,
 )
 
 EXTRA_TEST_RECORD_DEPENDENCIES = []
@@ -45,16 +46,39 @@ class TestLeadDataBuilder(IntegrationTestCase):
 		self.assertEqual(result["lead_owner"], "sales@example.com")
 		self.assertEqual(result["territory"], "India")
 
-	def test_defaults_override_form_submitted_values(self):
-		"""Configured defaults take priority over form-submitted values for the same CRM field."""
+	def test_form_submitted_value_wins_over_default(self):
+		"""Fill-in-blank: a configured default never overwrites a submitted value."""
 		question_map = {"industry": "industry"}
-		defaults = {"industry": "Technology"}  # configured default overrides form value
+		defaults = {"industry": "Technology"}
 		builder = LeadDataBuilder(question_map, defaults)
 		field_data = self._make_field_data({"industry": "Healthcare"})  # form says Healthcare
 
 		result = builder.build(field_data, "FORM-001", "LEAD-003")
 
-		# Default wins
+		# Submitted data wins (spec 1504 AC-5).
+		self.assertEqual(result["industry"], "Healthcare")
+
+	def test_default_fills_a_blank_form_value(self):
+		"""A form answer submitted empty IS filled from the configured default."""
+		question_map = {"industry": "industry"}
+		defaults = {"industry": "Technology"}
+		builder = LeadDataBuilder(question_map, defaults)
+		field_data = self._make_field_data({"industry": ""})  # form left it blank
+
+		result = builder.build(field_data, "FORM-001", "LEAD-006")
+
+		self.assertEqual(result["industry"], "Technology")
+
+	def test_default_fills_a_field_the_form_never_asked(self):
+		"""A CRM field the form does not ask about is filled from the default."""
+		question_map = {"full_name": "first_name"}
+		defaults = {"industry": "Technology"}
+		builder = LeadDataBuilder(question_map, defaults)
+		field_data = self._make_field_data({"full_name": "Eve"})
+
+		result = builder.build(field_data, "FORM-001", "LEAD-007")
+
+		self.assertEqual(result["first_name"], "Eve")
 		self.assertEqual(result["industry"], "Technology")
 
 	def test_system_fields_always_set(self):

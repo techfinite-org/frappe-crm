@@ -44,7 +44,7 @@ import EditIcon from '@/components/Icons/EditIcon.vue'
 import FieldLayout from '@/components/FieldLayout/FieldLayout.vue'
 import { usersStore } from '@/stores/users'
 import { createResource } from 'frappe-ui'
-import { nextTick, provide } from 'vue'
+import { computed, nextTick, provide } from 'vue'
 
 const props = defineProps({
   index: { type: Number, default: 0 },
@@ -52,11 +52,19 @@ const props = defineProps({
   doctype: { type: String, default: '' },
   parentDoctype: { type: String, default: '' },
   parentFieldname: { type: String, default: '' },
+  // Resolved per-row overrides from Grid.vue, keyed
+  // `parentFieldname.childFieldname`, so the modal shows the same dynamic
+  // controls (Link / Select / Autocomplete) as the inline grid.
+  fieldPropertyOverrides: { type: Object, default: null },
 })
 
 const { isManager } = usersStore()
 
 provide('parentFieldname', props.parentFieldname)
+provide(
+  'fieldPropertyOverrides',
+  computed(() => props.fieldPropertyOverrides || {}),
+)
 
 const show = defineModel({ type: Boolean })
 const showGridRowFieldsModal = defineModel('showGridRowFieldsModal', {
