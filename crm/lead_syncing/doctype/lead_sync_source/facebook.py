@@ -157,18 +157,14 @@ class FacebookSyncSource:
 	def get_form_default_values(self) -> dict:
 		"""Return configured default CRM field values for this form, keyed by CRM field name.
 
-		Results are cached per-instance so the DB is queried only once per sync run.
+		Queries the DB directly on every call — no cache.
 		"""
-		if hasattr(self, "_cached_form_default_values"):
-			return self._cached_form_default_values
-
 		defaults = frappe.db.get_all(
 			"Facebook Lead Form Default Value",
 			filters={"parent": self.form_id, "parenttype": "Facebook Lead Form"},
 			fields=["crm_field", "value"],
 		)
-		self._cached_form_default_values = {row["crm_field"]: row["value"] for row in defaults}
-		return self._cached_form_default_values
+		return {row["crm_field"]: row["value"] for row in defaults}
 
 	@property
 	def last_synced_at(self):
